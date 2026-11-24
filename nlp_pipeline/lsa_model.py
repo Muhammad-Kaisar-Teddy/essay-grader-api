@@ -1,10 +1,15 @@
+import logging
 import warnings
 from typing import List, Set, Optional, Any
+import numpy as np
+import scipy.linalg as la
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 from nlp_pipeline.preprocessing import preprocess_text, NEGATION_WORDS
 from nlp_pipeline.synonym_expander import align_tokens_for_lsa
 from sklearn.decomposition import TruncatedSVD
+
+log = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Kata negasi aktif: jika ditemukan di jawaban siswa tapi TIDAK di referensi,
@@ -59,26 +64,11 @@ def _extract_negations(text: str) -> Set[str]:
 
 def _negation_penalty_factor(processed_student: str, processed_ref: str) -> float:
     """
-    Hitung faktor penalti berdasarkan asimetri kata negasi.
-
-    Logika:
-    - Jika siswa menulis "tidak naik" tapi referensi "naik" → kata negasi ada di student,
-      tidak ada di referensi → penalti diterapkan.
-    - Jika simetris (keduanya pakai negasi atau keduanya tidak) → tidak ada penalti.
-
-    Mengembalikan nilai antara 0.0 dan 1.0 (1.0 = tidak ada penalti).
+    Fungsi penalti negasi dinonaktifkan (mengembalikan 1.0) untuk menjaga
+    kemurnian model LSA (Cosine Similarity murni) dan menghindari penalti ganda.
+    Diferensiasi negasi ditangani secara alami oleh representasi N-gram TF-IDF.
     """
-    student_negs = _extract_negations(processed_student)
-    ref_negs = _extract_negations(processed_ref)
-
-    # Kata negasi yang asimetris (muncul di salah satu sisi saja)
-    asymmetric = student_negs.symmetric_difference(ref_negs)
-
-    if not asymmetric:
-        return 1.0  # Tidak ada penalti
-
-    penalty = min(1.0, len(asymmetric) * _NEGATION_PENALTY)
-    return 1.0 - penalty
+    return 1.0
 
 
 def _compute_similarity(
@@ -86,10 +76,7 @@ def _compute_similarity(
     processed_ref: str,
     use_synonyms: bool = False
 ) -> float:
-    # 1. Hitung negation penalty terlebih dahulu (sebelum vektorisasi)
-    neg_factor = _negation_penalty_factor(processed_student, processed_ref)
-
-    # 1b. Penyelarasan token kanonik berbasis synset
+    # 1. Penyelarasan token kanonik berbasis synset (jika diaktifkan)
     aligned_student = (
         align_tokens_for_lsa(processed_student, processed_ref)
         if use_synonyms
@@ -109,14 +96,10 @@ def _compute_similarity(
     if n_features == 0:
         return 0.0
 
-    # 3. LSA SEJATI: Reduksi Dimensi dengan SVD
-    # Pada perbandingan pasangan 2 dokumen (1 kunci vs 1 jawaban siswa),
-    # gunakan k = min(tfidf_matrix.shape) (2 dimensi jika fitur >= 2)
-    # agar proyeksi SVD tidak runtuh ke skalar 1D (yang membuat cosine similarity selalu 1.0).
+    # 3. LSA: Reduksi Dimensi dengan SVD
     k = max(1, min(tfidf_matrix.shape))
     
     try:
-        # PERBAIKAN: Inisialisasi SVD dan fit_transform hanya DIEKSEKUSI SEKALI di dalam blok warnings
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", category=RuntimeWarning)
             svd = TruncatedSVD(n_components=k, random_state=42)
@@ -128,9 +111,61 @@ def _compute_similarity(
     except Exception:
         return 0.0
 
-    # 5. Terapkan negation penalty
-    final_score = sim * neg_factor * 100
-    return final_score
+    # 5. Skor LSA Murni (tanpa penalti eksternal)
+    return sim * 100.0
+
+def determine_optimal_k(
+    tfidf_matrix,
+    tau: float = 0.80,
+    k_cap: int = 50,
+) -> int:
+    """
+    Pilih k untuk TruncatedSVD secara data-driven berdasarkan ambang batas
+    retensi energi spektral (Cumulative Explained Variance Ratio).
+    
+    Mengembalikan 1 sebagai fallback aman jika matriks terlalu kecil (m < 3 atau n < 3)
+    atau rank efektif <= 1 agar pemanggil dapat beralih ke TF-IDF murni.
+    """
+    m, n = tfidf_matrix.shape
+    
+    # 1. Graceful Fallback untuk matriks ekstrem
+    if m < 3 or n < 3:
+        return 1
+
+    # 2. Hitung Singular Values secara efisien
+    dense = tfidf_matrix.toarray() if hasattr(tfidf_matrix, "toarray") else np.asarray(tfidf_matrix)
+    s = la.svdvals(dense)
+
+    # 3. Rank efektif (LAPACK / IEEE floating-point tolerance)
+    tol = s[0] * max(m, n) * np.finfo(float).eps if s.size and s[0] > 0 else 0.0
+    r_eff = int((s > tol).sum())
+    if r_eff <= 1:
+        return 1
+
+    # 4. Batas keras (Hard Cap)
+    hard_cap = min(m - 1, n - 1, r_eff - 1, k_cap)
+    if hard_cap < 2:
+        return max(1, hard_cap)
+
+    # 5. Energy-based selection
+    energy = s[:r_eff] ** 2
+    total = energy.sum()
+    if total <= 0:
+        return 1
+    cum = np.cumsum(energy) / total
+
+    k_energy = int(np.argmax(cum >= tau)) + 1 if (cum >= tau).any() else r_eff
+    k_final = int(np.clip(k_energy, 2, hard_cap))
+    log.info(
+        "k=%d, energi@k=%.3f, k_energi=%d, hard_cap=%d, cap_aktif=%s",
+        k_final,
+        cum[min(k_final, r_eff) - 1],
+        k_energy,
+        hard_cap,
+        k_energy > hard_cap,
+    )
+    return k_final
+
 
 def calculate_batch_lsa_scores(
     student_answers: List[str],
@@ -139,9 +174,9 @@ def calculate_batch_lsa_scores(
     flags: Optional[Any] = None
 ) -> List[float]:
     """
-    Menghitung skor LSA secara BATCH-AWARE (Opsi B).
+    Menghitung skor LSA secara BATCH-AWARE dengan reduksi dimensi adaptif (Opsi B).
     Seluruh jawaban siswa dan kunci jawaban digabung menjadi satu korpus,
-    lalu SVD di-fit SEKALI untuk mengekstrak ruang laten yang sebenarnya.
+    lalu SVD di-fit untuk mengekstrak ruang laten yang sebenarnya.
     """
     if not student_answers or not reference_answers:
         return [0.0] * len(student_answers)
@@ -184,58 +219,59 @@ def calculate_batch_lsa_scores(
     # 3. Bangun Korpus Global (Referensi + Siswa)
     corpus = valid_refs + aligned_students
     num_refs = len(valid_refs)
-
-    # 4. TF-IDF & SVD (Batch-Aware) pada Korpus
     num_unique_docs = len(set(corpus))
     vectorizer = TfidfVectorizer(ngram_range=(1, 2))
 
     try:
+        # Dokumen unik untuk fitting TF-IDF (menghindari distorsi bobot IDF akibat duplikasi jawaban)
+        unique_corpus = list(dict.fromkeys(corpus))
+        unique_tfidf = vectorizer.fit_transform(unique_corpus)
+        n_features = unique_tfidf.shape[1]
+        if n_features == 0:
+            return [0.0] * len(student_answers)
+
+        tfidf_matrix = vectorizer.transform(corpus)
+
+        # Kasus A: Jika seluruh jawaban siswa identik (atau hanya 1 siswa unik),
+        # ruang laten k=2 full-rank isometrik dengan cosine TF-IDF murni
         if num_unique_docs <= 2:
-            # Jika seluruh jawaban siswa pada batch identik (atau hanya 1 siswa),
-            # fit TF-IDF dan SVD 2D pada dokumen unik agar frekuensi kata tidak timpang
-            # dan ruang laten tidak runtuh ke 1 dimensi.
-            unique_corpus = list(dict.fromkeys(corpus))
-            unique_tfidf = vectorizer.fit_transform(unique_corpus)
-            n_features = unique_tfidf.shape[1]
-            if n_features == 0:
-                return [0.0] * len(student_answers)
-            tfidf_matrix = vectorizer.transform(corpus)
-            k = max(1, min(unique_tfidf.shape))
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", category=RuntimeWarning)
-                svd = TruncatedSVD(n_components=k, random_state=42)
-                svd.fit(unique_tfidf)
-                latent_matrix = svd.transform(tfidf_matrix)
+            ref_matrix = tfidf_matrix[:num_refs]
+            student_matrix = tfidf_matrix[num_refs:]
+            sim_matrix = cosine_similarity(student_matrix, ref_matrix)
+
+        # Kasus B: Jawaban beragam (Kondisi umum kelas) -> Adaptive k
         else:
-            tfidf_matrix = vectorizer.fit_transform(corpus)
-            n_features = tfidf_matrix.shape[1]
-            if n_features == 0:
-                return [0.0] * len(student_answers)
-            max_k = min(num_unique_docs - 1, n_features - 1)
-            k = max(2, min(max_k, 50)) if max_k >= 2 else 1
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", category=RuntimeWarning)
-                svd = TruncatedSVD(n_components=k, random_state=42)
-                latent_matrix = svd.fit_transform(tfidf_matrix)
+            # Tentukan k secara adaptif berbasis retensi energi pada korpus unik
+            k = determine_optimal_k(unique_tfidf, tau=0.80, k_cap=50)
 
-        # 6. Pisahkan matriks laten referensi dan siswa
-        ref_latent = latent_matrix[:num_refs]
-        student_latent = latent_matrix[num_refs:]
+            if k <= 1:
+                # FALLBACK: Matriks tidak cukup tereduksi -> gunakan Cosine TF-IDF murni
+                ref_matrix = tfidf_matrix[:num_refs]
+                student_matrix = tfidf_matrix[num_refs:]
+                sim_matrix = cosine_similarity(student_matrix, ref_matrix)
+            else:
+                # LSA SEJATI: Reduksi dimensi ruang laten (fit pada unique, transform ke seluruh korpus)
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", category=RuntimeWarning)
+                    svd = TruncatedSVD(n_components=k, random_state=42)
+                    svd.fit(unique_tfidf)
+                    latent_matrix = svd.transform(tfidf_matrix)
 
-        # 7. Cosine Similarity (Siswa x Referensi)
-        sim_matrix = cosine_similarity(student_latent, ref_latent)
-    except Exception:
+                ref_latent = latent_matrix[:num_refs]
+                student_latent = latent_matrix[num_refs:]
+                sim_matrix = cosine_similarity(student_latent, ref_latent)
+
+    except Exception as e:
+        warnings.warn(f"Gagal menghitung similarity batch: {e}", RuntimeWarning)
         return [0.0] * len(student_answers)
 
-    # 8. Hitung Skor Akhir per Siswa (pilih skor tertinggi terhadap semua kunci jawaban)
+    # 4. Hitung Skor Akhir per Siswa (Murni LSA tanpa penalti eksternal)
     final_scores = [0.0] * len(student_answers)
-
     for idx_in_valid, original_idx in enumerate(valid_student_indices):
         best_score = 0.0
         for r_idx in range(num_refs):
             sim = float(max(0.0, min(1.0, float(sim_matrix[idx_in_valid][r_idx]))))
-            neg_factor = _negation_penalty_factor(valid_students[idx_in_valid], valid_refs[r_idx])
-            candidate_score = sim * neg_factor * 100.0
+            candidate_score = sim * 100.0
             if candidate_score > best_score:
                 best_score = candidate_score
 
