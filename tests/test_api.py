@@ -1389,7 +1389,8 @@ def test_grade_batch_endpoint_and_25_items():
         assert item_res["id"] == idx
         assert item_res["essay_mode"] == "linguistic"
         assert item_res["rule_based_score"] == 100.0
-        assert item_res["final_score"] > 70.0
+        # Sastrawi mempertahankan kata konten ('menyampaikan', 'jelas'), sehingga final_score ~67.16
+        assert item_res["final_score"] > 65.0
         assert 0.0 < item_res["scaled_score"] <= 4.0
 
 
@@ -1604,6 +1605,172 @@ def test_grade_batch_structured_questions_and_answers():
     assert r3["lsa_score"] == 0.0
     assert r3["final_score"] == 0.0
     assert r3["scaled_score"] == 0.0
+
+
+# ---------------------------------------------------------------------------
+# Test 43: Stopword Removal Bahasa Indonesia berbasis Sastrawi
+# ---------------------------------------------------------------------------
+def test_sastrawi_indonesian_stopwords():
+    from nlp_pipeline.preprocessing import preprocess_text, STOP_WORDS
+
+    # 1. Kata tugas/informal dari daftar Sastrawi masuk ke STOP_WORDS & terhapus
+    for sw in ("yang", "adalah", "dan", "untuk", "dengan", "dll", "nggak"):
+        assert sw in STOP_WORDS
+
+    # 2. Kata negasi & bilangan yang ada di daftar mentah Sastrawi tetap dilindungi
+    for protected in ("tidak", "belum", "tanpa", "dua"):
+        assert protected not in STOP_WORDS
+
+    # 3. Kata konten bermakna (yang dulu terhapus oleh NLTK) kini dipertahankan,
+    #    sehingga frasa negasi seperti "tidak naik" tetap utuh
+    out_neg = preprocess_text("Harga barang yang ada di pasar tidak naik dan tidak turun.")
+    tokens_neg = out_neg.split()
+    assert "yang" not in tokens_neg
+    assert "dan" not in tokens_neg
+    assert "di" not in tokens_neg
+    assert "tidak" in tokens_neg
+    assert "naik" in tokens_neg
+    assert "turun" in tokens_neg
+
+    # 4. Kata sifat/kuantitas penting tetap terjaga
+    out_content = preprocess_text("Jumlah waktu yang jelas serta ukuran besar atau kecil.")
+    tokens_content = out_content.split()
+    for content_word in ("jumlah", "waktu", "jelas", "besar", "kecil"):
+        assert content_word in tokens_content
+    assert "yang" not in tokens_content
+    assert "atau" not in tokens_content
+
+
+# ---------------------------------------------------------------------------
+# Test 44: Kalkulasi Metrik NMAE dan NRMSE pada evaluate_model.py
+# ---------------------------------------------------------------------------
+def test_evaluate_model_nmae_and_nrmse_metrics():
+    import math
+    import pandas as pd
+    from evaluate_model import compute_item_errors, summarize_error_metrics
+
+    # Item 1: max_score = 4.0, error = |3.0 - 2.0| = 1.0 -> norm_error = 0.25
+    e1 = compute_item_errors(teacher_score=3.0, ai_score=2.0, max_score=4.0)
+    # Item 2: max_score = 10.0, error = |8.0 - 5.0| = 3.0 -> norm_error = 0.30
+    e2 = compute_item_errors(teacher_score=8.0, ai_score=5.0, max_score=10.0)
+
+    assert math.isclose(e1["abs_error"], 1.0)
+    assert math.isclose(e1["norm_abs_error"], 0.25)
+    assert math.isclose(e1["norm_squared_error"], 0.0625)
+
+    assert math.isclose(e2["abs_error"], 3.0)
+    assert math.isclose(e2["norm_abs_error"], 0.30)
+    assert math.isclose(e2["norm_squared_error"], 0.09)
+
+    df = pd.DataFrame([e1, e2])
+    summary = summarize_error_metrics(df)
+
+    assert math.isclose(summary["mae"], 2.0)
+    assert math.isclose(summary["rmse"], math.sqrt((1.0 + 9.0) / 2.0))
+    assert math.isclose(summary["nmae"], (0.25 + 0.30) / 2.0)
+    assert math.isclose(summary["nrmse"], math.sqrt((0.0625 + 0.09) / 2.0))
+
+    # Fallback aman bila max_score <= 0 atau DataFrame kosong
+    e_zero = compute_item_errors(teacher_score=5.0, ai_score=2.0, max_score=0.0)
+    assert e_zero["norm_abs_error"] == 0.0
+    assert e_zero["norm_squared_error"] == 0.0
+    empty_summary = summarize_error_metrics(pd.DataFrame())
+    assert empty_summary["nmae"] == 0.0 and empty_summary["nrmse"] == 0.0
+
+
+# ---------------------------------------------------------------------------
+# Test 45: Penamaan File Output Evaluasi dengan Timestamp Jam (Anti-Overwrite)
+# ---------------------------------------------------------------------------
+def test_evaluate_model_unique_timestamp_output_paths(tmp_path):
+    import os
+    from datetime import datetime
+    from evaluate_model import format_run_timestamp, build_unique_output_path
+
+    fixed_dt = datetime(2026, 12, 10, 15, 34, 31)
+    ts = format_run_timestamp(fixed_dt)
+    assert ts == "20261210_153431"
+
+    p1 = build_unique_output_path(
+        str(tmp_path), "evaluation_bahasa_indonesia_detailed", ".xlsx", timestamp=ts
+    )
+    assert os.path.basename(p1) == "evaluation_bahasa_indonesia_detailed_20261210_153431.xlsx"
+    with open(p1, "w", encoding="utf-8") as f:
+        f.write("run1")
+
+    # Jika pengujian kedua selesai pada detik yang persis sama, file lama tidak ditimpa
+    p2 = build_unique_output_path(
+        str(tmp_path), "evaluation_bahasa_indonesia_detailed", ".xlsx", timestamp=ts
+    )
+    assert os.path.basename(p2) == "evaluation_bahasa_indonesia_detailed_20261210_153431_1.xlsx"
+    assert p1 != p2
+
+
+# ---------------------------------------------------------------------------
+# Test 46: Normalisasi Variabel Kontekstual (Q/Qd/Qs, P/Pd/Ps) & Ekstraksi Panah/Prosa
+# ---------------------------------------------------------------------------
+def test_math_contextual_variable_normalization_and_extraction():
+    from nlp_pipeline.math_evaluator import calculate_math_score, extract_math_equations
+    from schemas import MathStepItem
+
+    # 1. Soal fungsi tunggal (hanya Qd, tanpa Qs): Q generik & Pd disatukan, tapi Qs tetap ditolak
+    q1_steps = [
+        MathStepItem(equation="(P - 12000)/4000 = (Q - 4000)/-2000", weight=2.0),
+        MathStepItem(equation="Qd = 10000 - 0.5*P", weight=18.0),
+    ]
+    assert calculate_math_score(
+        "(P - 12.000)/4000 = (Q - 4000)/-2000\nQ = 10.000 - 0,5P", q1_steps
+    ) == 100.0
+    assert calculate_math_score(
+        "(Pd - 12.000)/4000 = (Qd - 4000)/-2000\nQd = -0,5Pd + 10.000", q1_steps
+    ) == 100.0
+    assert calculate_math_score(
+        "(Q - 4000)/(2000 - 4000) = (P - 12000)/(16000 - 12000) → (Q - 4000)/-2000 = (P - 12000)/4000\n"
+        "So, the demand function is Qd = 10.000 - 0,5P",
+        q1_steps,
+    ) == 100.0
+    # Jika siswa salah menuliskan Qs pada soal permintaan, langkah Qd tidak boleh cocok
+    assert calculate_math_score("Qs = 10.000 - 0,5P", q1_steps) == 0.0
+
+    # 2. Soal fungsi tunggal penawaran (Qs): Q generik, Ps, ribuan di awal baris, & baris lanjutan '='
+    q2_steps = [
+        MathStepItem(equation="(P - 25000)/20000 = (Q - 500)/400", weight=2.0),
+        MathStepItem(equation="Qs = 0.02*P", weight=18.0),
+    ]
+    assert calculate_math_score(
+        "(Ps - 25.000)/20.000 = (Qs - 500)/400\n20.000Qs = 400Ps\nQs = 0,02Ps", q2_steps
+    ) == 100.0
+    assert calculate_math_score(
+        "(P - 25.000)/20.000 = (Q - 500)/400\n20.000Q = 400P\nQ = 400P/20.000\n= 0,02P", q2_steps
+    ) == 100.0
+    assert "20000Q = 400P" in extract_math_equations("20.000Q = 400P", expected_steps=q2_steps)
+    assert calculate_math_score("Qd = 0,02P", q2_steps) == 0.0
+
+    # 3. Soal dua fungsi sekaligus (Qd DAN Qs): Qd dan Qs tidak boleh disatukan/tertukar
+    q3a_steps = [
+        MathStepItem(equation="Qd = 30 - 0.0005*P", weight=5.0),
+        MathStepItem(equation="Qs = 0.0005*P", weight=5.0),
+    ]
+    assert calculate_math_score("Qd = 30 - 0,0005Pd\nQs = -10Ps/-20.000", q3a_steps) == 100.0
+    # Tertukar antara Qd dan Qs -> skor 0
+    assert calculate_math_score("Qs = 30 - 0,0005P\nQd = 0,0005P", q3a_steps) == 0.0
+
+    # 4. Panah Unicode '→' dan label pengantar 'substitute P to Qd :' (Kasus Soal 4a)
+    q4a_steps = [
+        MathStepItem(equation="18 = 4*P", weight=3.0),
+        MathStepItem(equation="P = 4.5", weight=7.0),
+    ]
+    ans_4a = (
+        "dik : Qd = 12 - P\nQs = -6 + 3P\n"
+        "Qd = Qs → 12 - P = -6 + 3P → 18 = 4P → P = 4,5\n"
+        "substitute P to Qd : Q = 12 - 4,5 → Q = 7,5"
+    )
+    assert calculate_math_score(ans_4a, q4a_steps) == 100.0
+    # Desimal '0.5P' di awal baris tidak terpotong oleh penghapus nomor soal
+    assert "0.5P + Q = 10000" in extract_math_equations("0.5P + Q = 10.000")
+
+
+
+
 
 
 

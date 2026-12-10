@@ -15,6 +15,7 @@ except ImportError:
     pass
 
 from Sastrawi.Stemmer.StemmerFactory import StemmerFactory
+from Sastrawi.StopWordRemover.StopWordRemoverFactory import StopWordRemoverFactory
 import nltk
 from nltk.corpus import stopwords
 from num2words import num2words
@@ -60,6 +61,7 @@ for _resource, _pkg in [
 # ---------------------------------------------------------------------------
 _factory = StemmerFactory()
 _sastrawi = _factory.create_stemmer()
+_stopword_factory = StopWordRemoverFactory()
 
 # Lemmatizer dan POS Tagger Bahasa Indonesia (nlp-id, berbasis kamus resmi KBBI)
 _id_lemmatizer = IdLemmatizer()
@@ -88,9 +90,9 @@ NUMBER_WORDS = {
     'eleven', 'twelve', 'hundred', 'thousand', 'million'
 }
 
-# Stopwords gabungan Bahasa Indonesia + Bahasa Inggris,
+# Stopwords gabungan Bahasa Indonesia (Sastrawi) + Bahasa Inggris (NLTK),
 # dengan pengecualian untuk kata negasi dan kata bilangan
-_id_stops = (set(stopwords.words('indonesian')) - NEGATION_WORDS) - NUMBER_WORDS
+_id_stops = (set(_stopword_factory.get_stop_words()) - NEGATION_WORDS) - NUMBER_WORDS
 _en_stops = (set(stopwords.words('english')) - NEGATION_WORDS) - NUMBER_WORDS
 STOP_WORDS = _id_stops | _en_stops
 

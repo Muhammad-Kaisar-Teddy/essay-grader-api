@@ -219,7 +219,7 @@ Secara default, seluruh tahapan preprocessing aktif sesuai mode esai. Anda dapat
 | `--force-rule-only` | Memaksa bobot Rule-based = 1.0 dan LSA = 0.0 (evaluasi murni kata kunci). |
 | `--force-lsa-only` | Memaksa bobot LSA = 1.0 dan Rule-based = 0.0 (evaluasi murni semantik LSA). |
 | `--force-no-lsa` | Menonaktifkan komponen LSA secara penuh. |
-| `--run-ablation` | **Menjalankan suite ablasi lengkap secara otomatis** (baseline + variasi ablasi) serta menghasilkan tabel perbandingan $\Delta$MAE, $\Delta$RMSE, dan $\Delta r$. |
+| `--run-ablation` | **Menjalankan suite ablasi lengkap secara otomatis** (baseline + variasi ablasi) serta menghasilkan tabel perbandingan $\Delta$MAE, $\Delta$RMSE, $\Delta$NMAE, $\Delta$NRMSE, dan $\Delta r$. |
 
 ---
 
@@ -277,14 +277,14 @@ python evaluate_model.py --subject bahasa_indonesia --ref-file reference_answer_
 
 Setelah evaluasi selesai, terminal akan menampilkan metrik statistik performa berikut:
 
-1. **Mean Absolute Error (MAE):**
-   $$\text{MAE} = \frac{1}{N} \sum_{i=1}^N |\text{Skor Guru}_i - \text{Skor AI}_i|$$
-   - Rata-rata selisih absolut nilai AI terhadap nilai guru per butir soal.
-   - *Interpretasi:* Semakin kecil mendekati 0, semakin akurat penilaian AI.
+1. **Mean Absolute Error (MAE) & Normalized MAE (NMAE):**
+   $$\text{MAE} = \frac{1}{N} \sum_{i=1}^N |\text{Skor Guru}_i - \text{Skor AI}_i|, \qquad \text{NMAE} = \frac{1}{N} \sum_{i=1}^N \frac{|\text{Skor Guru}_i - \text{Skor AI}_i|}{\text{Max Score}_i}$$
+   - **MAE:** Rata-rata selisih absolut nilai AI terhadap nilai guru pada skala asli soal.
+   - **NMAE:** Rata-rata selisih absolut yang dinormalisasi terhadap `max_score` tiap butir soal (skala $0\text{--}1$ atau $0\%\text{--}100\%$), sehingga adil dibandingkan lintas soal dan lintas mata pelajaran dengan bobot maksimal berbeda.
 
-2. **Root Mean Squared Error (RMSE):**
-   $$\text{RMSE} = \sqrt{\frac{1}{N} \sum_{i=1}^N (\text{Skor Guru}_i - \text{Skor AI}_i)^2}$$
-   - Sensitif terhadap kesalahan besar (*outlier*). Jika RMSE mendekati MAE, sistem stabil dan tidak menghasilkan deviasi ekstrem.
+2. **Root Mean Squared Error (RMSE) & Normalized RMSE (NRMSE):**
+   $$\text{RMSE} = \sqrt{\frac{1}{N} \sum_{i=1}^N (\text{Skor Guru}_i - \text{Skor AI}_i)^2}, \qquad \text{NRMSE} = \sqrt{\frac{1}{N} \sum_{i=1}^N \left(\frac{\text{Skor Guru}_i - \text{Skor AI}_i}{\text{Max Score}_i}\right)^2}$$
+   - Sensitif terhadap kesalahan besar (*outlier*). **NRMSE** menyajikan simpangan kuadrat rata-rata yang bebas skala `max_score` (rentang $0\text{--}1$).
 
 3. **Akurasi Sempurna (Exact Match, Error = 0):**
    - Persentase jawaban di mana nilai AI **100% identik** dengan nilai guru ($|\text{Guru} - \text{AI}| = 0$).
@@ -306,18 +306,18 @@ Setelah evaluasi selesai, terminal akan menampilkan metrik statistik performa be
 Seluruh output pengujian disimpan otomatis ke folder:
 `test_set/test_result/`
 
-1. **`evaluation_<subject>_detailed.xlsx`**:  
+1. **`evaluation_<subject>_detailed_<YYYYMMDD_HHMMSS>.xlsx`**:  
    Tabel lengkap per baris jawaban berisi:
    - Nama siswa & ID soal
    - Teks jawaban siswa
    - Nilai guru vs Nilai AI
-   - Selisih absolut (*abs_error*) dan kuadrat (*squared_error*)
+   - Selisih absolut (*abs_error*), kuadrat (*squared_error*), serta versi ternormalisasinya terhadap `max_score` (*norm_abs_error*, *norm_squared_error*)
    - Status autograding (`on` / `off`) dan sumber penilaian (`ai_model` / `teacher_override`).
 
-2. **`evaluation_<subject>_summary.txt`**:  
-   Ringkasan teks metrik statistik (MAE, RMSE, Pearson $r$, Spearman $\rho$, toleransi skor).
+2. **`evaluation_<subject>_summary_<YYYYMMDD_HHMMSS>.txt`**:  
+   Ringkasan teks metrik statistik (MAE, NMAE, RMSE, NRMSE, Pearson $r$, Spearman $\rho$, toleransi skor).
 
-3. **`ablation_study_<subject>_<timestamp>.xlsx` / `.csv`**:  
+3. **`ablation_study_<subject>_<YYYYMMDD_HHMMSS>.xlsx` / `.csv`**:  
    Hasil komparasi komprehensif metrik baseline terhadap setiap varian ablasi saat menggunakan flag `--run-ablation`.
 
 > **Catatan Git:** Direktori `test_set/test_result/` telah terdaftar di `.gitignore` sehingga tidak akan mengotori riwayat commit repository.
