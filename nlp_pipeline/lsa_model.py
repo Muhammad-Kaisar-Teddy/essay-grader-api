@@ -39,17 +39,25 @@ def calculate_lsa_score(
 
     if flags is None:
         use_synonyms = False
+        protect_stopwords = True
     elif isinstance(flags, dict):
         use_synonyms = bool(flags.get("use_synonyms", False))
+        protect_stopwords = bool(flags.get("protect_stopwords", True))
     else:
         use_synonyms = bool(getattr(flags, "use_synonyms", False))
+        protect_stopwords = bool(getattr(flags, "protect_stopwords", True))
 
     best_score = 0.0
     for ref in reference_answers:
         processed_ref = preprocess_text(ref, convert_numbers=convert_numbers, flags=flags)
         if not processed_ref:
             continue
-        score = _compute_similarity(processed_student, processed_ref, use_synonyms=use_synonyms)
+        score = _compute_similarity(
+            processed_student,
+            processed_ref,
+            use_synonyms=use_synonyms,
+            protect_stopwords=protect_stopwords,
+        )
         if score > best_score:
             best_score = score
 
@@ -74,11 +82,12 @@ def _negation_penalty_factor(processed_student: str, processed_ref: str) -> floa
 def _compute_similarity(
     processed_student: str,
     processed_ref: str,
-    use_synonyms: bool = False
+    use_synonyms: bool = False,
+    protect_stopwords: bool = True,
 ) -> float:
     # 1. Penyelarasan token kanonik berbasis synset (jika diaktifkan)
     aligned_student = (
-        align_tokens_for_lsa(processed_student, processed_ref)
+        align_tokens_for_lsa(processed_student, processed_ref, protect_stopwords=protect_stopwords)
         if use_synonyms
         else processed_student
     )
@@ -201,16 +210,19 @@ def calculate_batch_lsa_scores(
 
     if flags is None:
         use_synonyms = False
+        protect_stopwords = True
     elif isinstance(flags, dict):
         use_synonyms = bool(flags.get("use_synonyms", False))
+        protect_stopwords = bool(flags.get("protect_stopwords", True))
     else:
         use_synonyms = bool(getattr(flags, "use_synonyms", False))
+        protect_stopwords = bool(getattr(flags, "protect_stopwords", True))
 
     # 2. Global Synonym Alignment (Siswa ke Referensi)
     if use_synonyms:
         combined_ref = " ".join(valid_refs)
         aligned_students = [
-            align_tokens_for_lsa(s, combined_ref)
+            align_tokens_for_lsa(s, combined_ref, protect_stopwords=protect_stopwords)
             for s in valid_students
         ]
     else:

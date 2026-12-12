@@ -288,16 +288,18 @@ def _build_synset_index() -> None:
 _build_synset_index()
 
 
-def _is_guarded_token(token: str) -> bool:
+def _is_guarded_token(token: str, protect_stopwords: bool = True) -> bool:
     """
     Periksa apakah token tidak boleh diekspansi (kata negasi, angka, digit,
     stopword murni, atau kata ambigu/polisemi).
+    Jika `protect_stopwords=False` (studi ablasi), pengecualian untuk `NEGATION_WORDS`,
+    `NUMBER_WORDS`, dan `STOP_WORDS` dinonaktifkan.
     """
     if not token or len(token) <= 2:
         return True
     if token.isdigit():
         return True
-    if token in NEGATION_WORDS or token in NUMBER_WORDS or token in STOP_WORDS:
+    if protect_stopwords and (token in NEGATION_WORDS or token in NUMBER_WORDS or token in STOP_WORDS):
         return True
     if token in POLYSEMOUS_GUARD_WORDS:
         return True
@@ -444,14 +446,28 @@ def expand_keyword_variants(
     expanded_pairs: List[Tuple[str, str]] = []
     seen_processed: Set[str] = set()
 
+    if flags is None:
+        protect_stopwords = True
+    elif isinstance(flags, dict):
+        protect_stopwords = bool(flags.get("protect_stopwords", True))
+    else:
+        protect_stopwords = bool(getattr(flags, "protect_stopwords", True))
+
+    def _prep_var(val: str) -> str:
+        return (
+            _preprocess_variant_with_stops(val, flags=flags)
+            if protect_stopwords
+            else preprocess_text(val, flags=flags)
+        )
+
     # Kumpulkan bentuk processed dari varian asli agar tidak duplikat
     for v in variants:
-        pv = _preprocess_variant_with_stops(v, flags=flags)
+        pv = _prep_var(v)
         if pv:
             seen_processed.add(pv)
 
     for v in variants:
-        pv = _preprocess_variant_with_stops(v, flags=flags)
+        pv = _prep_var(v)
         if not pv:
             continue
 
@@ -461,7 +477,7 @@ def expand_keyword_variants(
 
         if len(tokens) == 1:
             tok = tokens[0]
-            if _is_guarded_token(tok):
+            if _is_guarded_token(tok, protect_stopwords=protect_stopwords):
                 continue
             syns = get_synonyms(tok, pos_tag=pos_map.get(tok))
             for syn in sorted(syns):
@@ -478,7 +494,7 @@ def expand_keyword_variants(
 
             # Kedua, substitusi 1 token inti dalam frasa dengan sinonimnya
             for idx, tok in enumerate(tokens):
-                if _is_guarded_token(tok):
+                if _is_guarded_token(tok, protect_stopwords=protect_stopwords):
                     continue
                 syns = get_synonyms(tok, pos_tag=pos_map.get(tok))
                 for syn in sorted(syns):
@@ -493,7 +509,11 @@ def expand_keyword_variants(
     return expanded_pairs
 
 
-def align_tokens_for_lsa(processed_student: str, processed_ref: str) -> str:
+def align_tokens_for_lsa(
+    processed_student: str,
+    processed_ref: str,
+    protect_stopwords: bool = True,
+) -> str:
     """
     Menyelaraskan token pada `processed_student` ke token kanonik yang ada pada
     `processed_ref` apabila keduanya berada dalam synset yang sama (Canonical Token Alignment).
@@ -515,7 +535,7 @@ def align_tokens_for_lsa(processed_student: str, processed_ref: str) -> str:
     # Jika ada lebih dari satu ref_token dalam synset yang sama, prioritaskan urutan kemunculan pertama di ref
     synonym_to_ref_canonical: Dict[str, str] = {}
     for r_tok in ref_tokens_list:
-        if _is_guarded_token(r_tok):
+        if _is_guarded_token(r_tok, protect_stopwords=protect_stopwords):
             continue
         r_syns = get_synonyms(r_tok)
         for syn in r_syns:
@@ -528,7 +548,7 @@ def align_tokens_for_lsa(processed_student: str, processed_ref: str) -> str:
     aligned_tokens: List[str] = []
     for s_tok in student_tokens:
         # Jika token siswa sudah ada di referensi, atau merupakan kata negasi/angka/guarded, biarkan utuh
-        if s_tok in ref_tokens_set or _is_guarded_token(s_tok):
+        if s_tok in ref_tokens_set or _is_guarded_token(s_tok, protect_stopwords=protect_stopwords):
             aligned_tokens.append(s_tok)
         elif s_tok in synonym_to_ref_canonical:
             aligned_tokens.append(synonym_to_ref_canonical[s_tok])

@@ -100,16 +100,22 @@ def calculate_rule_based_score(
         return 0.0, []
 
     processed_answer = preprocess_text(student_answer_raw, convert_numbers=convert_numbers, flags=flags)
-    processed_answer_with_stops = _preprocess_preserving_stopwords(
-        student_answer_raw, convert_numbers=convert_numbers, flags=flags
-    )
     strict_answer = _prepare_strict_answer(student_answer_raw, flags=flags)
     if flags is None:
         use_synonyms = False
+        protect_stopwords = True
     elif isinstance(flags, dict):
         use_synonyms = bool(flags.get("use_synonyms", False))
+        protect_stopwords = bool(flags.get("protect_stopwords", True))
     else:
         use_synonyms = bool(getattr(flags, "use_synonyms", False))
+        protect_stopwords = bool(getattr(flags, "protect_stopwords", True))
+
+    processed_answer_with_stops = (
+        _preprocess_preserving_stopwords(student_answer_raw, convert_numbers=convert_numbers, flags=flags)
+        if protect_stopwords
+        else processed_answer
+    )
     total_weight = sum(kw.weight for kw in keywords)
 
     if total_weight == 0:
@@ -141,30 +147,41 @@ def calculate_rule_based_score(
                     break  # Hentikan pencarian varian lain jika sudah ketemu
             else:
                 non_strict_variants.append(clean_variant)
-                # Proteksi Stopword pada Kata Kunci Non-Strict:
-                # 1. Proses varian tanpa menghapus stopwords agar frasa kunci tetap utuh.
-                variant_with_stops = _preprocess_preserving_stopwords(
-                    clean_variant, convert_numbers=convert_numbers, flags=flags
-                )
                 variant_no_stops = preprocess_text(
                     clean_variant, convert_numbers=convert_numbers, flags=flags
                 )
 
-                if variant_with_stops:
-                    pattern_with_stops = _build_strict_pattern(variant_with_stops)
-                    if re.search(pattern_with_stops, processed_answer_with_stops):
-                        variant_matched = True
-                        matched_variant_text = clean_variant
-                        break
+                if protect_stopwords:
+                    # Proteksi Stopword pada Kata Kunci Non-Strict:
+                    # 1. Proses varian tanpa menghapus stopwords agar frasa kunci tetap utuh.
+                    variant_with_stops = _preprocess_preserving_stopwords(
+                        clean_variant, convert_numbers=convert_numbers, flags=flags
+                    )
 
-                # 2. Jika varian memang tidak mengandung stopword (sama setelah stopword removal),
-                #    cocokkan juga ke processed_answer agar tetap toleran bila siswa menyelipkan kata penghubung.
-                if variant_no_stops and variant_no_stops == variant_with_stops:
-                    pattern_no_stops = _build_strict_pattern(variant_no_stops)
-                    if re.search(pattern_no_stops, processed_answer):
-                        variant_matched = True
-                        matched_variant_text = clean_variant
-                        break
+                    if variant_with_stops:
+                        pattern_with_stops = _build_strict_pattern(variant_with_stops)
+                        if re.search(pattern_with_stops, processed_answer_with_stops):
+                            variant_matched = True
+                            matched_variant_text = clean_variant
+                            break
+
+                    # 2. Jika varian memang tidak mengandung stopword (sama setelah stopword removal),
+                    #    cocokkan juga ke processed_answer agar tetap toleran bila siswa menyelipkan kata penghubung.
+                    if variant_no_stops and variant_no_stops == variant_with_stops:
+                        pattern_no_stops = _build_strict_pattern(variant_no_stops)
+                        if re.search(pattern_no_stops, processed_answer):
+                            variant_matched = True
+                            matched_variant_text = clean_variant
+                            break
+                else:
+                    # Mode Ablasi (protect_stopwords=False): langsung cocokkan varian yang sudah
+                    # melewati stopword removal terhadap processed_answer tanpa proteksi frasa stopword.
+                    if variant_no_stops:
+                        pattern_no_stops = _build_strict_pattern(variant_no_stops)
+                        if re.search(pattern_no_stops, processed_answer):
+                            variant_matched = True
+                            matched_variant_text = clean_variant
+                            break
 
         # Jika belum cocok secara leksikal langsung dan ada varian non-strict + use_synonyms aktif,
         # coba cari melalui ekspansi sinonim otomatis (WordNet / Tesaurus Bilingual) khusus varian non-strict

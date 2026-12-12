@@ -1769,6 +1769,93 @@ def test_math_contextual_variable_normalization_and_extraction():
     assert "0.5P + Q = 10000" in extract_math_equations("0.5P + Q = 10.000")
 
 
+# ---------------------------------------------------------------------------
+# Test 47: Flag Ablasi Proteksi Stopword (protect_stopwords=False / --no-stopword-protection)
+# ---------------------------------------------------------------------------
+def test_no_stopword_protection_flag():
+    from nlp_pipeline.preprocessing import preprocess_text
+
+    # 1. Preprocessing: default protect_stopwords=True melindungi kata negasi ('tidak', 'not') & bilangan ('dua')
+    sample_id = "Harga tidak naik dan ada dua alasan."
+    tokens_prot = preprocess_text(sample_id, remove_stopwords=True, protect_stopwords=True).split()
+    tokens_unprot = preprocess_text(sample_id, remove_stopwords=True, protect_stopwords=False).split()
+    assert "tidak" in tokens_prot and "dua" in tokens_prot
+    assert "tidak" not in tokens_unprot and "dua" not in tokens_unprot
+
+    sample_en = "The price did not rise."
+    en_prot = preprocess_text(sample_en, remove_stopwords=True, protect_stopwords=True).split()
+    en_unprot = preprocess_text(sample_en, remove_stopwords=True, protect_stopwords=False).split()
+    assert "not" in en_prot
+    assert "not" not in en_unprot
+
+    # 2a. Rule-Based via /grade (Phrasal Verb / Frasa ber-stopword 'look after' vs 'look for'):
+    #     Default protect_stopwords=True menjaga 'after' pada kata kunci non-strict agar tidak salah cocok ke 'look for'.
+    payload_phrase = {
+        "student_answer": "Nurses look for patients in the hospital.",
+        "reference_answers": ["Nurses look after patients in the hospital."],
+        "keywords": [{"keyword": "look after", "weight": 1.0, "strict": False}],
+        "rule_weight": 1.0,
+        "lsa_weight": 0.0,
+        "remove_stopwords": True,
+    }
+    resp_default = client.post("/grade", json=payload_phrase)
+    assert resp_default.status_code == 200
+    assert resp_default.json()["rule_based_score"] == 0.0
+
+    resp_no_prot = client.post("/grade", json={**payload_phrase, "protect_stopwords": False})
+    assert resp_no_prot.status_code == 200
+    # Tanpa proteksi stopword, 'after' terhapus dari 'look after' -> tersisa 'look' -> false positive cocok
+    assert resp_no_prot.json()["rule_based_score"] == 100.0
+
+    # 2b. Rule-Based via /grade (Frasa negasi Bahasa Indonesia 'tidak naik' vs jawaban positif 'naik'):
+    payload_id_neg_kw = {
+        "student_answer": "Harga barang naik di pasar.",
+        "reference_answers": ["Harga barang tidak naik di pasar."],
+        "keywords": [{"keyword": "tidak naik", "weight": 1.0, "strict": False}],
+        "rule_weight": 1.0,
+        "lsa_weight": 0.0,
+        "remove_stopwords": True,
+    }
+    assert client.post("/grade", json=payload_id_neg_kw).json()["rule_based_score"] == 0.0
+    assert client.post("/grade", json={**payload_id_neg_kw, "protect_stopwords": False}).json()["rule_based_score"] == 100.0
+
+    # 3. LSA Negation Sensitivity via /grade: tanpa proteksi stopword, 'tidak' hilang sehingga skor LSA = 100
+    payload_lsa_neg = {
+        "student_answer": "Harga barang tidak naik drastis di pasar.",
+        "reference_answers": ["Harga barang naik drastis di pasar."],
+        "keywords": [],
+        "rule_weight": 0.0,
+        "lsa_weight": 1.0,
+        "remove_stopwords": True,
+    }
+    lsa_prot_score = client.post("/grade", json={**payload_lsa_neg, "protect_stopwords": True}).json()["lsa_score"]
+    lsa_unprot_score = client.post("/grade", json={**payload_lsa_neg, "protect_stopwords": False}).json()["lsa_score"]
+    assert lsa_prot_score < 100.0
+    assert lsa_unprot_score == 100.0
+
+    # 4. Propagasi protect_stopwords=False pada endpoint /grade-batch (QuestionConfigInput)
+    batch_payload = {
+        "questions": [
+            {
+                "id_soal": "Q1",
+                "reference_answers": ["Nurses look after patients in the hospital."],
+                "keywords": [{"keyword": "look after", "weight": 1.0, "strict": False}],
+                "rule_weight": 1.0,
+                "lsa_weight": 0.0,
+                "remove_stopwords": True,
+                "protect_stopwords": False,
+                "students": [
+                    {"student_id": "S1", "student_answer": "Nurses look for patients in the hospital."}
+                ],
+            }
+        ]
+    }
+    batch_resp = client.post("/grade-batch", json=batch_payload)
+    assert batch_resp.status_code == 200
+    assert batch_resp.json()["results"][0]["rule_based_score"] == 100.0
+
+
+
 
 
 

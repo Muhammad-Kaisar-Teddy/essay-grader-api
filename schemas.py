@@ -31,6 +31,7 @@ class PreprocessingFlags(BaseModel):
     remove_punctuation: bool = Field(True, description="Hapus tanda baca")
     preserve_years: bool = Field(True, description="Pertahankan angka tahun 4 digit rentang 1000 - 2099")
     remove_stopwords: bool = Field(True, description="Hapus kata henti (stopwords)")
+    protect_stopwords: bool = Field(True, description="Proteksi kata negasi & bilangan saat stopword removal serta proteksi frasa stopword pada Rule-Based (default True)")
     use_lemmatization: bool = Field(True, description="Lemmatisasi bilingual (nlp-id untuk ID, spaCy untuk EN)")
     use_synonyms: bool = Field(False, description="Ekspansi sinonim otomatis (WordNet/Tesaurus) pada Rule-Based dan penyelarasan kanonik pada LSA (default False: Rule-Based Murni & LSA Murni)")
 
@@ -74,6 +75,7 @@ class EssayRequest(BaseModel):
     remove_punctuation: Optional[bool] = Field(None, description="Shortcut On/Off pembersihan tanda baca")
     preserve_years: Optional[bool] = Field(None, description="Shortcut On/Off preservasi tahun")
     remove_stopwords: Optional[bool] = Field(None, description="Shortcut On/Off stopword removal")
+    protect_stopwords: Optional[bool] = Field(None, description="Shortcut On/Off algoritma proteksi stopword (negasi, bilangan, & frasa kunci Rule-Based)")
     use_lemmatization: Optional[bool] = Field(None, description="Shortcut On/Off lemmatisasi")
     use_synonyms: Optional[bool] = Field(None, description="Shortcut On/Off ekspansi sinonim otomatis")
     
@@ -137,13 +139,14 @@ class EssayRequest(BaseModel):
                 data["remove_punctuation"] = True
                 data["preserve_years"] = True
                 data["remove_stopwords"] = True
+                data["protect_stopwords"] = True
                 data["use_lemmatization"] = True
                 data["use_synonyms"] = False
 
         for field in [
             "clean_html", "case_folding", "expand_contractions", "convert_numbers",
-            "remove_punctuation", "preserve_years", "remove_stopwords", "use_lemmatization",
-            "use_synonyms"
+            "remove_punctuation", "preserve_years", "remove_stopwords", "protect_stopwords",
+            "use_lemmatization", "use_synonyms"
         ]:
             val = getattr(self, field, None)
             if val is not None:
@@ -247,6 +250,7 @@ class QuestionConfigInput(BaseModel):
     remove_punctuation: Optional[bool] = Field(None)
     preserve_years: Optional[bool] = Field(None)
     remove_stopwords: Optional[bool] = Field(None)
+    protect_stopwords: Optional[bool] = Field(None)
     use_lemmatization: Optional[bool] = Field(None)
     use_synonyms: Optional[bool] = Field(None)
     students: Optional[List[StudentAnswerInput]] = Field(

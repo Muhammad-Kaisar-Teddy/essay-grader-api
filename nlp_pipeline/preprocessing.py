@@ -90,10 +90,14 @@ NUMBER_WORDS = {
     'eleven', 'twelve', 'hundred', 'thousand', 'million'
 }
 
-# Stopwords gabungan Bahasa Indonesia (Sastrawi) + Bahasa Inggris (NLTK),
-# dengan pengecualian untuk kata negasi dan kata bilangan
-_id_stops = (set(_stopword_factory.get_stop_words()) - NEGATION_WORDS) - NUMBER_WORDS
-_en_stops = (set(stopwords.words('english')) - NEGATION_WORDS) - NUMBER_WORDS
+# Stopwords gabungan Bahasa Indonesia (Sastrawi) + Bahasa Inggris (NLTK):
+# - RAW_STOP_WORDS: daftar mentah tanpa proteksi negasi/bilangan (untuk studi ablasi protect_stopwords=False)
+# - STOP_WORDS    : daftar default dengan pengecualian kata negasi dan kata bilangan
+_raw_id_stops = set(_stopword_factory.get_stop_words())
+_raw_en_stops = set(stopwords.words('english'))
+RAW_STOP_WORDS = _raw_id_stops | _raw_en_stops
+_id_stops = (_raw_id_stops - NEGATION_WORDS) - NUMBER_WORDS
+_en_stops = (_raw_en_stops - NEGATION_WORDS) - NUMBER_WORDS
 STOP_WORDS = _id_stops | _en_stops
 
 
@@ -526,7 +530,8 @@ def preprocess_text(
     preserve_years: bool = True,
     remove_stopwords: bool = True,
     use_lemmatization: bool = True,
-    flags: Optional[Any] = None
+    flags: Optional[Any] = None,
+    protect_stopwords: bool = True,
 ) -> str:
     """
     Membersihkan dan memproses teks bilingual dengan Feature Flags fleksibel.
@@ -538,7 +543,8 @@ def preprocess_text(
     - convert_numbers: Konversi bilangan 0-100 ke kata (num2words)
     - remove_punctuation: Penghapusan tanda baca
     - preserve_years: Preservasi angka tahun 4-digit rentang 1000 - 2099
-    - remove_stopwords: Pembersihan kata henti (negasi & bilangan dilindungi)
+    - remove_stopwords: Pembersihan kata henti (negasi & bilangan dilindungi bila protect_stopwords=True)
+    - protect_stopwords: Proteksi kata negasi & bilangan dari penghapusan stopword (default True)
     - use_lemmatization: Lemmatisasi bilingual (nlp-id untuk ID, spaCy untuk EN)
     - flags: Objek PreprocessingFlags atau dict untuk mengeset seluruh flag sekaligus.
     """
@@ -556,6 +562,7 @@ def preprocess_text(
         remove_punctuation = d.get("remove_punctuation", remove_punctuation)
         preserve_years = d.get("preserve_years", preserve_years)
         remove_stopwords = d.get("remove_stopwords", remove_stopwords)
+        protect_stopwords = d.get("protect_stopwords", protect_stopwords)
         use_lemmatization = d.get("use_lemmatization", use_lemmatization)
 
     if not text:
@@ -571,6 +578,7 @@ def preprocess_text(
         bool(preserve_years),
         bool(remove_stopwords),
         bool(use_lemmatization),
+        bool(protect_stopwords),
     )
 
 
@@ -585,6 +593,7 @@ def _preprocess_text_cached(
     preserve_years: bool,
     remove_stopwords: bool,
     use_lemmatization: bool,
+    protect_stopwords: bool = True,
 ) -> str:
     # 0. Normalisasi HTML & jeda baris
     if clean_html:
@@ -617,16 +626,22 @@ def _preprocess_text_cached(
     # 5. Tokenisasi & Stopword removal
     tokens = text.split()
     if remove_stopwords:
-        tokens = [
-            word for word in tokens
-            if (
-                word.isdigit()
-                or _NUMERIC_STR_RE.match(word)
-                or word in NEGATION_WORDS
-                or word in NUMBER_WORDS
-                or word not in STOP_WORDS
-            )
-        ]
+        if protect_stopwords:
+            tokens = [
+                word for word in tokens
+                if (
+                    word.isdigit()
+                    or _NUMERIC_STR_RE.match(word)
+                    or word in NEGATION_WORDS
+                    or word in NUMBER_WORDS
+                    or word not in STOP_WORDS
+                )
+            ]
+        else:
+            tokens = [
+                word for word in tokens
+                if word not in RAW_STOP_WORDS
+            ]
 
     # 6. Normalisasi (Lemmatisasi bilingual sadar-bahasa)
     if use_lemmatization:

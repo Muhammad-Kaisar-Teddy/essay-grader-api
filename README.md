@@ -205,6 +205,7 @@ Secara default, seluruh tahapan preprocessing aktif sesuai mode esai. Anda dapat
 | :--- | :--- |
 | `--no-lemmatization` | **Mematikan lemmatisasi** (*nlp-id* untuk ID, *spaCy* untuk EN). Kata tidak diubah ke bentuk dasar. |
 | `--no-stopwords` | **Mematikan stopword removal**. Kata-kata umum dan kata hubung tetap dipertahankan. |
+| `--no-stopword-protection` | **Mematikan algoritma proteksi stopword** (kata negasi, kata bilangan, dan proteksi frasa stopword pada kata kunci non-strict Rule-Based ikut dihapus saat stopword removal). |
 | `--no-num2words` | **Mematikan konversi angka ke kata** (angka `10` tidak diubah menjadi `sepuluh`). |
 | `--no-punctuation` | **Mematikan pembersihan tanda baca**. |
 | `--no-casefolding` | **Mematikan case folding** (huruf kapital dipertahankan). |
