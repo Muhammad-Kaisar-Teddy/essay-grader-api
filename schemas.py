@@ -389,26 +389,3 @@ class BatchGraderResponse(BaseModel):
     )
     total_items: int = Field(..., description="Jumlah total butir esai yang dinilai dalam batch")
 
-
-class PosTagItem(BaseModel):
-    token: str = Field(..., description="Token kata atau simbol")
-    tag: str = Field(..., description="Tag Part-of-Speech")
-
-
-class PosTagRequest(BaseModel):
-    text: str = Field(..., description="Teks kalimat esai yang akan dianalisis kelas katanya")
-    refine_foreign: bool = Field(False, description="Jika True, memperjelas token kata asing (FW) dengan tag POS bahasa Inggris")
-
-
-class PosTagResponse(BaseModel):
-    tags: List[PosTagItem] = Field(..., description="Daftar pasangan token dan label kelas katanya")
-
-
-class LemmatizeRequest(BaseModel):
-    text: str = Field(..., description="Teks kalimat esai yang akan di-lemmatize")
-
-
-class LemmatizeResponse(BaseModel):
-    original_text: str = Field(..., description="Teks masukan asli")
-    lemmatized_text: str = Field(..., description="Teks setelah seluruh kata diubah ke bentuk lemma dasar")
-

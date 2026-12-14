@@ -5,14 +5,10 @@ from main import (
     read_root,
     grade_endpoint,
     grade_batch_endpoint,
-    pos_tag_endpoint,
-    lemmatize_endpoint,
 )
 from schemas import (
     EssayRequest,
     BatchEssayRequest,
-    PosTagRequest,
-    LemmatizeRequest,
 )
 
 
@@ -56,14 +52,6 @@ class _FastInProcessClient:
             if path == "/grade-batch":
                 req = BatchEssayRequest.model_validate(json)
                 res = grade_batch_endpoint(req)
-                return _InProcessResponse(200, res.model_dump(mode="json"))
-            if path == "/pos-tag":
-                req = PosTagRequest.model_validate(json)
-                res = pos_tag_endpoint(req)
-                return _InProcessResponse(200, res.model_dump(mode="json"))
-            if path == "/lemmatize":
-                req = LemmatizeRequest.model_validate(json)
-                res = lemmatize_endpoint(req)
                 return _InProcessResponse(200, res.model_dump(mode="json"))
             return _InProcessResponse(404, {"detail": "Not Found"})
         except ValidationError as exc:
@@ -625,43 +613,6 @@ def test_bilingual_pos_tagging():
     refined_tags = get_pos_tags(mixed_text, refine_foreign=True)
     tag_lookup = dict(refined_tags)
     assert "FW (VERB)" in tag_lookup.get("running", "")
-
-
-# ---------------------------------------------------------------------------
-# Test 20: Endpoint API /pos-tag dan /lemmatize
-# ---------------------------------------------------------------------------
-def test_api_pos_tag_and_lemmatize_endpoints():
-    # 1. Endpoint /pos-tag (Bahasa Indonesia)
-    resp_pos = client.post("/pos-tag", json={
-        "text": "Tumbuhan melakukan fotosintesis.",
-        "refine_foreign": False
-    })
-    assert resp_pos.status_code == 200
-    data_pos = resp_pos.json()
-    assert "tags" in data_pos
-    assert len(data_pos["tags"]) > 0
-    tag_map = {item["token"]: item["tag"] for item in data_pos["tags"]}
-    assert tag_map.get("Tumbuhan") == "NN"
-
-    # 2. Endpoint /pos-tag dengan refine_foreign (Campuran)
-    resp_mixed = client.post("/pos-tag", json={
-        "text": "Mereka sedang running testing otomatis.",
-        "refine_foreign": True
-    })
-    assert resp_mixed.status_code == 200
-    mixed_tag_map = {item["token"]: item["tag"] for item in resp_mixed.json()["tags"]}
-    assert "FW (VERB)" in mixed_tag_map.get("running", "")
-
-    # 3. Endpoint /lemmatize
-    resp_lem = client.post("/lemmatize", json={
-        "text": "Siswa menuliskan jawaban sambil running program."
-    })
-    assert resp_lem.status_code == 200
-    data_lem = resp_lem.json()
-    assert "lemmatized_text" in data_lem
-    # 'menuliskan' -> 'tulis', 'running' -> 'run'
-    assert "tulis" in data_lem["lemmatized_text"]
-    assert "run" in data_lem["lemmatized_text"]
 
 
 # ---------------------------------------------------------------------------
