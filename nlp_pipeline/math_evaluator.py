@@ -1,12 +1,5 @@
 import re
-import sympy
 from typing import List, Optional, Dict, Tuple, Set, Any
-from sympy.parsing.sympy_parser import (
-    parse_expr,
-    standard_transformations,
-    implicit_multiplication_application,
-    rationalize,
-)
 from schemas import MathStepItem, KeywordItem
 from nlp_pipeline.preprocessing import clean_html_and_newlines
 
@@ -569,12 +562,21 @@ def preprocess_math_text(text: str) -> List[str]:
 def parse_equation(
     eq_str: str,
     extra_symbols: Optional[Set[str]] = None,
-) -> Optional[sympy.Expr]:
+) -> Optional[Any]:
     """
     Mengurai string persamaan (LHS = RHS) menjadi ekspresi SymPy (LHS - RHS).
+    SymPy diimpor secara lazy agar tidak memakan ~26 MB RAM bila soal tidak memiliki `math_steps`.
     """
     if "=" not in eq_str:
         return None
+
+    import sympy
+    from sympy.parsing.sympy_parser import (
+        parse_expr,
+        standard_transformations,
+        implicit_multiplication_application,
+        rationalize,
+    )
 
     left_str, right_str = eq_str.split("=", 1)
 
@@ -629,6 +631,8 @@ def calculate_math_score(
     """
     if not expected_steps:
         return 0.0
+
+    import sympy
 
     expected_symbols = _extract_expected_symbols(expected_steps)
     extracted_lines = extract_math_equations(

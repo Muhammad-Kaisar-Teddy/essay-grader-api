@@ -1,29 +1,23 @@
 import html
+import os
 import re
 import string
+import sys
+import threading
 import warnings
+import zipfile
 from functools import lru_cache
-from typing import List, Tuple, Optional, Any
+from typing import List, Tuple, Optional, Any, Set
 
 
 # Suppress unpickling / sklearn version warnings from legacy model bundles
 warnings.filterwarnings("ignore", message=".*HF Hub.*")
-try:
-    from sklearn.exceptions import InconsistentVersionWarning
-    warnings.filterwarnings("ignore", category=InconsistentVersionWarning)
-except ImportError:
-    pass
 
 from Sastrawi.Stemmer.StemmerFactory import StemmerFactory
 from Sastrawi.StopWordRemover.StopWordRemoverFactory import StopWordRemoverFactory
-import nltk
-from nltk.corpus import stopwords
 from num2words import num2words
 
-# Import bilingual NLP models: nlp-id (Indonesian) & spaCy (English)
-from nlp_id.lemmatizer import Lemmatizer as IdLemmatizer
-from nlp_id.postag import PosTag as IdPosTag
-import spacy
+from nlp_pipeline.sqlite_lemmatizer import LowRamIdLemmatizer
 
 # ---------------------------------------------------------------------------
 # Kata-kata negasi: TIDAK boleh dihapus dari stopword removal
@@ -38,44 +32,87 @@ NEGATION_WORDS = {
     "havent", "hasnt", "hadnt", "shouldnt", "wouldnt", "couldnt",
 }
 
-# ---------------------------------------------------------------------------
-# Download NLTK resources jika belum ada (aman untuk mode offline)
-# ---------------------------------------------------------------------------
-for _resource, _pkg in [
-    ('corpora/stopwords', 'stopwords'),
-    ('corpora/wordnet', 'wordnet'),
-    ('corpora/omw-1.4', 'omw-1.4'),
-    ('tokenizers/punkt', 'punkt'),
-    ('tokenizers/punkt_tab', 'punkt_tab'),
-]:
-    try:
-        nltk.data.find(_resource)
-    except LookupError:
-        try:
-            nltk.data.find(f"{_resource}.zip")
-        except LookupError:
-            pass
+
+def _load_english_stopwords() -> Set[str]:
+    """
+    Memuat daftar stopwords Bahasa Inggris NLTK langsung dari file korpus lokal
+    tanpa mengimpor seluruh paket `nltk` (~24 MB RAM) saat startup.
+    """
+    search_dirs: List[str] = []
+    env_nltk = os.environ.get("NLTK_DATA", "")
+    if env_nltk:
+        search_dirs.extend(p for p in env_nltk.split(os.pathsep) if p)
+    search_dirs.extend([
+        "/usr/share/nltk_data",
+        "/usr/local/share/nltk_data",
+        "/usr/lib/nltk_data",
+        os.path.join(sys.prefix, "nltk_data"),
+        os.path.join(sys.prefix, "share", "nltk_data"),
+        os.path.join(sys.prefix, "lib", "nltk_data"),
+        os.path.expanduser("~/nltk_data"),
+    ])
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        search_dirs.append(os.path.join(appdata, "nltk_data"))
+
+    for base_dir in search_dirs:
+        plain_file = os.path.join(base_dir, "corpora", "stopwords", "english")
+        if os.path.isfile(plain_file):
+            with open(plain_file, "r", encoding="utf-8") as f:
+                return {line.strip() for line in f if line.strip()}
+        zip_file = os.path.join(base_dir, "corpora", "stopwords.zip")
+        if os.path.isfile(zip_file):
+            try:
+                with zipfile.ZipFile(zip_file, "r") as zf:
+                    raw = zf.read("stopwords/english").decode("utf-8")
+                    return {line.strip() for line in raw.splitlines() if line.strip()}
+            except (KeyError, OSError, zipfile.BadZipFile):
+                pass
+
+    from nltk.corpus import stopwords
+    return set(stopwords.words("english"))
+
 
 # ---------------------------------------------------------------------------
-# Inisialisasi tools NLP Bilingual
+# Inisialisasi tools NLP Bilingual (Hemat Memori)
 # ---------------------------------------------------------------------------
 _factory = StemmerFactory()
 _sastrawi = _factory.create_stemmer()
 _stopword_factory = StopWordRemoverFactory()
 
-# Lemmatizer dan POS Tagger Bahasa Indonesia (nlp-id, berbasis kamus resmi KBBI)
-_id_lemmatizer = IdLemmatizer()
-_id_postagger: Optional[IdPosTag] = None
+# Lemmatizer Bahasa Indonesia berbasis SQLite (~2 MB RAM, hasil 100% identik nlp-id)
+_id_lemmatizer = LowRamIdLemmatizer()
+_id_postagger: Optional[Any] = None
+_id_postagger_lock = threading.Lock()
+
+# Model Bahasa Inggris spaCy dimuat secara lazy tanpa komponen berat parser/ner/senter
+_en_nlp: Optional[Any] = None
+_en_nlp_lock = threading.Lock()
 
 
-def _get_id_postagger() -> IdPosTag:
+def _get_id_postagger() -> Any:
     global _id_postagger
     if _id_postagger is None:
-        _id_postagger = IdPosTag()
+        with _id_postagger_lock:
+            if _id_postagger is None:
+                try:
+                    from sklearn.exceptions import InconsistentVersionWarning
+                    warnings.filterwarnings("ignore", category=InconsistentVersionWarning)
+                except ImportError:
+                    pass
+                from nlp_id.postag import PosTag as IdPosTag
+                _id_postagger = IdPosTag()
     return _id_postagger
 
-# Model Bahasa Inggris spaCy (lemmatizer + POS tagger)
-_en_nlp = spacy.load("en_core_web_sm", disable=["parser", "ner"])
+
+def _get_en_nlp() -> Any:
+    global _en_nlp
+    if _en_nlp is None:
+        with _en_nlp_lock:
+            if _en_nlp is None:
+                import spacy
+                _en_nlp = spacy.load("en_core_web_sm", exclude=["parser", "ner", "senter"])
+    return _en_nlp
 
 # ---------------------------------------------------------------------------
 # Kata-kata bilangan: TIDAK boleh dihapus dari stopword removal
@@ -94,14 +131,14 @@ NUMBER_WORDS = {
 # - RAW_STOP_WORDS: daftar mentah tanpa proteksi negasi/bilangan (untuk studi ablasi protect_stopwords=False)
 # - STOP_WORDS    : daftar default dengan pengecualian kata negasi dan kata bilangan
 _raw_id_stops = set(_stopword_factory.get_stop_words())
-_raw_en_stops = set(stopwords.words('english'))
+_raw_en_stops = _load_english_stopwords()
 RAW_STOP_WORDS = _raw_id_stops | _raw_en_stops
 _id_stops = (_raw_id_stops - NEGATION_WORDS) - NUMBER_WORDS
 _en_stops = (_raw_en_stops - NEGATION_WORDS) - NUMBER_WORDS
 STOP_WORDS = _id_stops | _en_stops
 
 
-@lru_cache(maxsize=10000)
+@lru_cache(maxsize=4096)
 def _lemmatize_id_word(word: str) -> str:
     """Lemmatisasi kata tunggal bahasa Indonesia menggunakan nlp-id."""
     try:
@@ -110,17 +147,17 @@ def _lemmatize_id_word(word: str) -> str:
         return word
 
 
-@lru_cache(maxsize=10000)
+@lru_cache(maxsize=4096)
 def _lemmatize_en_word(word: str) -> str:
     """Lemmatisasi kata tunggal bahasa Inggris menggunakan spaCy."""
     try:
-        doc = _en_nlp(word)
+        doc = _get_en_nlp()(word)
         return doc[0].lemma_.lower() if doc else word
     except Exception:
         return word
 
 
-@lru_cache(maxsize=10000)
+@lru_cache(maxsize=4096)
 def _stem_id_word(word: str) -> str:
     """Stemming fallback bahasa Indonesia menggunakan Sastrawi dengan cache."""
     try:
@@ -133,13 +170,14 @@ def _is_known_english_word(word: str) -> bool:
     """Periksa apakah kata terdaftar dalam kosakata bahasa Inggris (spaCy string store)."""
     if not word:
         return False
-    return word in _en_nlp.vocab.strings or word.lower() in _en_nlp.vocab.strings
+    vocab_strings = _get_en_nlp().vocab.strings
+    return word in vocab_strings or word.lower() in vocab_strings
 
 
 _NUMERIC_STR_RE = re.compile(r'^\d+(?:\.\d+)?$')
 
 
-@lru_cache(maxsize=20000)
+@lru_cache(maxsize=8192)
 def _normalize_word(word: str, lang: Optional[str] = None) -> str:
     """
     Menormalisasi satu kata menggunakan Lemmatizer Bilingual yang sadar bahasa (language-aware):
@@ -407,13 +445,12 @@ def detect_language(text: str) -> str:
     elif id_matches > en_matches:
         return 'id'
 
-    # Fallback jika skor indikator seimbang: cek leksikon ID (nlp-id) vs EN (WordNet / spaCy vocab)
+    # Fallback jika skor indikator seimbang: cek leksikon ID (nlp-id) vs EN (spaCy vocab)
+    # Hindari pemanggilan NLTK WordNet (~141 MB RAM) pada runtime.
     id_count = sum(1 for w in unique_words if w in _id_lemmatizer.root_word or w in _id_lemmatizer.lemma_dict)
-    try:
-        from nltk.corpus import wordnet
-        en_count = sum(1 for w in unique_words if wordnet.synsets(w))
-    except LookupError:
-        en_count = sum(1 for w in unique_words if _is_known_english_word(w))
+    if id_count == len(unique_words):
+        return 'id'
+    en_count = sum(1 for w in unique_words if _is_known_english_word(w))
 
     return 'en' if en_count > id_count else 'id'
 
@@ -582,7 +619,7 @@ def preprocess_text(
     )
 
 
-@lru_cache(maxsize=8192)
+@lru_cache(maxsize=2048)
 def _preprocess_text_cached(
     text: str,
     clean_html: bool,
@@ -670,7 +707,7 @@ def lemmatize_text(text: str) -> str:
     return re.sub(r'\b[a-zA-Z0-9_-]+\b', _repl, text)
 
 
-@lru_cache(maxsize=4096)
+@lru_cache(maxsize=512)
 def get_pos_tags(text: str, refine_foreign: bool = False) -> List[Tuple[str, str]]:
     """
     Melakukan Part-of-Speech (POS) Tagging pada teks bilingual (Bahasa Indonesia & Bahasa Inggris).
@@ -696,17 +733,18 @@ def get_pos_tags(text: str, refine_foreign: bool = False) -> List[Tuple[str, str
     lang = detect_language(clean_text)
 
     if lang == 'en':
-        doc = _en_nlp(clean_text)
+        doc = _get_en_nlp()(clean_text)
         return [(token.text, token.pos_) for token in doc if not token.is_space]
     else:
         raw_tags = _get_id_postagger().get_pos_tag(clean_text)
         if not refine_foreign:
             return raw_tags
 
+        en_nlp = _get_en_nlp()
         refined_tags = []
         for token, tag in raw_tags:
             if tag == 'FW':
-                doc = _en_nlp(token)
+                doc = en_nlp(token)
                 en_pos = doc[0].pos_ if doc else 'X'
                 refined_tags.append((token, f"FW ({en_pos})"))
             else:

@@ -1806,6 +1806,29 @@ def test_no_stopword_protection_flag():
     assert batch_resp.json()["results"][0]["rule_based_score"] == 100.0
 
 
+# ---------------------------------------------------------------------------
+# Test 48: Regresi Low-RAM SQLite Lemmatizer & Mode Hemat Memori Render
+# ---------------------------------------------------------------------------
+def test_low_ram_sqlite_lemmatizer_and_render_mode(monkeypatch):
+    from nlp_pipeline.sqlite_lemmatizer import LowRamIdLemmatizer, SqliteLemmaDict
+    from nlp_pipeline.synonym_expander import _is_low_memory_mode, get_synonyms
+
+    lem = LowRamIdLemmatizer()
+    assert isinstance(lem.lemma_dict, SqliteLemmaDict)
+    assert lem.lemmatize("menuliskan") == "tulis"
+    assert lem.lemmatize("mengembangkan") == "kembang"
+    assert lem.lemmatize("kepada-Nya") == "kepada"
+    assert lem.lemmatize("anggota-anggota") == "anggota"
+    assert "boros" in lem.root_word
+
+    monkeypatch.setenv("RENDER", "true")
+    monkeypatch.delenv("LOW_MEMORY_MODE", raising=False)
+    assert _is_low_memory_mode() is True
+    assert "kotor" in get_synonyms("mencemari")
+    assert "rise" in get_synonyms("increase")
+
+
+
 
 
 

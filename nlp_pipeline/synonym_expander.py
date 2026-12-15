@@ -17,35 +17,74 @@ Fungsi utama:
    perilaku penalti negasi atau angka.
 """
 
+import os
+import threading
 from typing import List, Set, Dict, Optional, Any, Tuple
 from nlp_pipeline.preprocessing import (
     preprocess_text,
-    get_pos_tags,
     NEGATION_WORDS,
     NUMBER_WORDS,
     STOP_WORDS,
     _normalize_word,
     _id_lemmatizer,
 )
+import nlp_pipeline.preprocessing as _prep_mod
 
-# Coba muat WordNet dari NLTK secara aman (tanpa memicu download paksa saat offline)
+
+def _is_low_memory_mode() -> bool:
+    """
+    Mode hemat memori aktif secara otomatis di Render (`RENDER=true`) atau saat
+    `LOW_MEMORY_MODE=1/true` diset, kecuali dimatikan eksplisit (`LOW_MEMORY_MODE=0/false`).
+    Mencegah pemuatan korpus NLTK WordNet (~141 MB RAM) dan model RandomForest PosTag (~410 MB RAM).
+    """
+    raw = os.environ.get("LOW_MEMORY_MODE", "").strip().lower()
+    if raw in ("0", "false", "no", "off"):
+        return False
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    return os.environ.get("RENDER", "").strip().lower() in ("1", "true", "yes")
+
+
+# Pemuatan lazy untuk NLTK WordNet agar `import nltk` (~24 MB) & korpus WordNet (~141 MB)
+# tidak pernah dimuat saat startup atau pada mode default (`use_synonyms=False`).
+_wn_checked = False
+_wn_lock = threading.Lock()
 _WORDNET_AVAILABLE = False
-try:
-    import nltk
-    from nltk.corpus import wordnet as wn
-    # Uji apakah korpus wordnet benar-benar terpasang di disk lokal
-    nltk.data.find("corpora/wordnet")
-    _WORDNET_AVAILABLE = True
-except Exception:
-    _WORDNET_AVAILABLE = False
-
 _OMW_AVAILABLE = False
-if _WORDNET_AVAILABLE:
-    try:
-        nltk.data.find("corpora/omw-1.4")
-        _OMW_AVAILABLE = True
-    except Exception:
-        _OMW_AVAILABLE = False
+_wn_module: Optional[Any] = None
+
+
+def _ensure_wordnet() -> bool:
+    global _wn_checked, _WORDNET_AVAILABLE, _OMW_AVAILABLE, _wn_module
+    if _is_low_memory_mode():
+        return False
+    if _wn_checked:
+        return _WORDNET_AVAILABLE
+    with _wn_lock:
+        if _wn_checked:
+            return _WORDNET_AVAILABLE
+        try:
+            import nltk
+            from nltk.corpus import wordnet as wn
+            nltk.data.find("corpora/wordnet")
+            _wn_module = wn
+            _WORDNET_AVAILABLE = True
+        except Exception:
+            _WORDNET_AVAILABLE = False
+
+        if _WORDNET_AVAILABLE:
+            try:
+                import nltk
+                try:
+                    nltk.data.find("corpora/omw-2.0")
+                    _OMW_AVAILABLE = True
+                except LookupError:
+                    nltk.data.find("corpora/omw-1.4")
+                    _OMW_AVAILABLE = True
+            except Exception:
+                _OMW_AVAILABLE = False
+        _wn_checked = True
+    return _WORDNET_AVAILABLE
 
 
 # ==============================================================================
@@ -256,36 +295,37 @@ def _normalize_synset_entry(text: str) -> str:
     return " ".join(tokens)
 
 
-# Bangun indeks synset ternormalisasi saat modul dimuat:
+# Bangun indeks synset ternormalisasi secara lazy saat dibutuhkan:
 # _NORMALIZED_CLUSTERS: List[Tuple[pos_cat, Set[normalized_str]]]
 # _LEMMA_TO_CLUSTER_IDS: Dict[normalized_str, List[int]]
 # _NORM_TO_DISPLAY: Dict[normalized_str, str]
 _NORMALIZED_CLUSTERS: List[Tuple[str, Set[str]]] = []
 _LEMMA_TO_CLUSTER_IDS: Dict[str, List[int]] = {}
 _NORM_TO_DISPLAY: Dict[str, str] = {}
+_synset_index_lock = threading.Lock()
 
 
 def _build_synset_index() -> None:
-    """Membangun indeks pencarian cepat dari RAW_SYNSET_CLUSTERS."""
+    """Membangun indeks pencarian cepat dari RAW_SYNSET_CLUSTERS secara lazy."""
     if _NORMALIZED_CLUSTERS:
         return
-    for pos_cat, raw_words in RAW_SYNSET_CLUSTERS:
-        norm_set: Set[str] = set()
-        for w in sorted(raw_words):
-            nw = _normalize_synset_entry(w)
-            # Jangan masukkan kata negasi, angka, atau kata kosong ke dalam synset
-            if nw and nw not in NEGATION_WORDS and nw not in NUMBER_WORDS:
-                norm_set.add(nw)
-                if nw not in _NORM_TO_DISPLAY or len(w) < len(_NORM_TO_DISPLAY[nw]):
-                    _NORM_TO_DISPLAY[nw] = w
-        if len(norm_set) > 1:
-            cid = len(_NORMALIZED_CLUSTERS)
-            _NORMALIZED_CLUSTERS.append((pos_cat, norm_set))
-            for nw in norm_set:
-                _LEMMA_TO_CLUSTER_IDS.setdefault(nw, []).append(cid)
-
-
-_build_synset_index()
+    with _synset_index_lock:
+        if _NORMALIZED_CLUSTERS:
+            return
+        for pos_cat, raw_words in RAW_SYNSET_CLUSTERS:
+            norm_set: Set[str] = set()
+            for w in sorted(raw_words):
+                nw = _normalize_synset_entry(w)
+                # Jangan masukkan kata negasi, angka, atau kata kosong ke dalam synset
+                if nw and nw not in NEGATION_WORDS and nw not in NUMBER_WORDS:
+                    norm_set.add(nw)
+                    if nw not in _NORM_TO_DISPLAY or len(w) < len(_NORM_TO_DISPLAY[nw]):
+                        _NORM_TO_DISPLAY[nw] = w
+            if len(norm_set) > 1:
+                cid = len(_NORMALIZED_CLUSTERS)
+                _NORMALIZED_CLUSTERS.append((pos_cat, norm_set))
+                for nw in norm_set:
+                    _LEMMA_TO_CLUSTER_IDS.setdefault(nw, []).append(cid)
 
 
 def _is_guarded_token(token: str, protect_stopwords: bool = True) -> bool:
@@ -317,13 +357,14 @@ def _pos_compatible(query_pos: Optional[str], cluster_pos: str) -> bool:
 
 def _get_wordnet_synonyms(norm_token: str, pos_tag: Optional[str] = None) -> Set[str]:
     """
-    Ambil sinonim dari NLTK WordNet (en & ind jika omw-1.4 tersedia) secara aman.
+    Ambil sinonim dari NLTK WordNet (en & ind jika tersedia dan bukan low-memory mode) secara aman.
     Hanya mengembalikan sinonim 1-kata yang bukan antonim/negasi/polisemi.
     """
     results: Set[str] = set()
-    if not _WORDNET_AVAILABLE or _is_guarded_token(norm_token):
+    if _is_guarded_token(norm_token) or not _ensure_wordnet() or _wn_module is None:
         return results
 
+    wn = _wn_module
     wn_pos = None
     if pos_tag == "VB":
         wn_pos = wn.VERB
@@ -387,6 +428,8 @@ def get_synonyms(word_or_phrase: str, pos_tag: Optional[str] = None) -> Set[str]
     if not word_or_phrase or not word_or_phrase.strip():
         return set()
 
+    _build_synset_index()
+
     norm_query = _normalize_synset_entry(word_or_phrase)
     if not norm_query:
         return set()
@@ -406,8 +449,8 @@ def get_synonyms(word_or_phrase: str, pos_tag: Optional[str] = None) -> Set[str]
                 if item != norm_query and not _is_guarded_token(item):
                     synonyms.add(item)
 
-    # 2. Cari di NLTK WordNet (jika 1 kata dan WordNet tersedia secara lokal)
-    if " " not in norm_query and _WORDNET_AVAILABLE:
+    # 2. Cari di NLTK WordNet (jika 1 kata, WordNet tersedia lokal, dan tidak di low-memory mode)
+    if " " not in norm_query and _ensure_wordnet():
         wn_syns = _get_wordnet_synonyms(norm_query, pos_tag=pos_tag)
         for item in wn_syns:
             if item != norm_query and not _is_guarded_token(item):
@@ -443,6 +486,7 @@ def expand_keyword_variants(
     sinonim di tesaurus, menghasilkan variasi frasa dengan kata sinonim tersebut
     sambil tetap menjaga posisi kata stopword di dalam frasa agar konteks tidak berubah.
     """
+    _build_synset_index()
     expanded_pairs: List[Tuple[str, str]] = []
     seen_processed: Set[str] = set()
 
@@ -472,8 +516,13 @@ def expand_keyword_variants(
             continue
 
         tokens = pv.split()
-        pos_tags = get_pos_tags(v)
-        pos_map = { _normalize_word(w): tag for w, tag in pos_tags }
+        # Gunakan POS tagger Bahasa Indonesia hanya jika sudah terlanjur dimuat di memori;
+        # jangan memicu unpickle `postagger_v10.pkl` (~410 MB RAM) saat ekspansi keyword.
+        if _prep_mod._id_postagger is not None:
+            pos_tags = _prep_mod.get_pos_tags(v)
+            pos_map = {_normalize_word(w): tag for w, tag in pos_tags}
+        else:
+            pos_map = {}
 
         if len(tokens) == 1:
             tok = tokens[0]

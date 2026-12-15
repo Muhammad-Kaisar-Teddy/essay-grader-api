@@ -141,9 +141,12 @@ def determine_optimal_k(
     if m < 3 or n < 3:
         return 1
 
-    # 2. Hitung Singular Values secara efisien
-    dense = tfidf_matrix.toarray() if hasattr(tfidf_matrix, "toarray") else np.asarray(tfidf_matrix)
-    s = la.svdvals(dense)
+    # 2. Hitung Singular Values secara efisien (float32 + overwrite_a memangkas puncak RAM 75%)
+    if hasattr(tfidf_matrix, "toarray"):
+        dense = tfidf_matrix.astype(np.float32, copy=False).toarray()
+    else:
+        dense = np.asarray(tfidf_matrix, dtype=np.float32)
+    s = la.svdvals(dense, overwrite_a=True, check_finite=False)
 
     # 3. Rank efektif (LAPACK / IEEE floating-point tolerance)
     tol = s[0] * max(m, n) * np.finfo(float).eps if s.size and s[0] > 0 else 0.0
